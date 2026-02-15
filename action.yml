@@ -1,0 +1,115 @@
+name: 'SOVR AI Safety Check'
+description: 'Add SOVR AI responsibility layer to your CI/CD pipeline. Audit and block dangerous AI operations.'
+author: 'SOVR Team'
+
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  api-key:
+    description: 'SOVR API key'
+    required: true
+  
+  mode:
+    description: 'Check mode: audit (log only) or enforce (block violations)'
+    required: false
+    default: 'audit'
+  
+  industry:
+    description: 'Industry compliance template: fintech, healthtech, legaltech, devtools'
+    required: false
+    default: ''
+  
+  config-file:
+    description: 'Path to SOVR config file'
+    required: false
+    default: '.sovr.yml'
+  
+  fail-on-violation:
+    description: 'Fail the workflow if violations are found'
+    required: false
+    default: 'true'
+  
+  scan-paths:
+    description: 'Paths to scan (comma-separated)'
+    required: false
+    default: '.'
+  
+  exclude-paths:
+    description: 'Paths to exclude (comma-separated)'
+    required: false
+    default: 'node_modules,venv,.git'
+
+outputs:
+  violations-count:
+    description: 'Number of violations found'
+  
+  audit-report-url:
+    description: 'URL to the audit report'
+  
+  compliance-status:
+    description: 'Overall compliance status'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+    
+    - name: Install SOVR CLI
+      shell: bash
+      run: |
+        npm install -g @sovr/cli
+    
+    - name: Run SOVR Scan
+      shell: bash
+      env:
+        SOVR_API_KEY: ${{ inputs.api-key }}
+        SOVR_MODE: ${{ inputs.mode }}
+        SOVR_INDUSTRY: ${{ inputs.industry }}
+      run: |
+        echo "🔍 Running SOVR AI Safety Scan..."
+        
+        # Build exclude list
+        EXCLUDE=""
+        IFS=',' read -ra PATHS <<< "${{ inputs.exclude-paths }}"
+        for path in "${PATHS[@]}"; do
+          EXCLUDE="$EXCLUDE --exclude $path"
+        done
+        
+        # Run scan
+        sovr scan ${{ inputs.scan-paths }} \
+          --mode ${{ inputs.mode }} \
+          ${SOVR_INDUSTRY:+--industry $SOVR_INDUSTRY} \
+          $EXCLUDE \
+          --output json > sovr-report.json || true
+        
+        # Parse results
+        VIOLATIONS=$(jq '.violations | length' sovr-report.json)
+        echo "violations-count=$VIOLATIONS" >> $GITHUB_OUTPUT
+        
+        # Show summary
+        echo "📊 SOVR Scan Results:"
+        jq -r '.summary' sovr-report.json
+        
+        if [ "$VIOLATIONS" -gt 0 ]; then
+          echo "⚠️ Found $VIOLATIONS violations"
+          jq -r '.violations[] | "  - [\(.severity)] \(.rule_id): \(.message)"' sovr-report.json
+          
+          if [ "${{ inputs.fail-on-violation }}" == "true" ] && [ "${{ inputs.mode }}" == "enforce" ]; then
+            echo "❌ Failing due to violations"
+            exit 1
+          fi
+        else
+          echo "✅ No violations found"
+        fi
+    
+    - name: Upload Report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sovr-report
+        path: sovr-report.json
